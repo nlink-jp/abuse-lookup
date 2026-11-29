@@ -58,13 +58,19 @@ func makeReports(n int) []abuseipdb.Report {
 
 func newEngine(t *testing.T, mc *mockClient) *engine.Engine {
 	t.Helper()
+	return newEngineWith(t, mc)
+}
+
+// newEngineWith is newEngine over any client.
+func newEngineWith(t *testing.T, c abuseipdb.Client) *engine.Engine {
+	t.Helper()
 	cfg := &config.Config{
 		BaseURL:  "https://example.test",
 		CacheDir: t.TempDir(),
 		CacheTTL: time.Hour,
 		APIKey:   "x",
 	}
-	return engine.New(cfg, mc)
+	return engine.New(cfg, c)
 }
 
 func TestToolsOverTheProtocol(t *testing.T) {
@@ -296,3 +302,6 @@ func TestGetUsageManual(t *testing.T) {
 		t.Errorf("get_usage manual incomplete: isErr=%v", isErr)
 	}
 }
+
+// rawArgs is a call's arguments as raw JSON.
+func rawArgs(s string) json.RawMessage { return json.RawMessage(s) }
