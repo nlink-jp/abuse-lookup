@@ -18,6 +18,7 @@ import (
 
 	"github.com/nlink-jp/mcp"
 	"github.com/nlink-jp/mcp/client"
+	"github.com/nlink-jp/mcptool/serve"
 )
 
 const sampleBody = `{"data":{"ipAddress":"118.25.6.39","isPublic":true,"ipVersion":4,` +
@@ -321,16 +322,17 @@ func TestCmdMCPHandshake(t *testing.T) {
 }
 
 // SIGINT and SIGTERM end the MCP server through its ctx, even while stdin is
-// open (server-migration §2). Served on context.Background(), a signal
+// open (server-migration §2); both are registered (mcptool's serve.Run,
+// ADR-0002). Served on context.Background(), a signal
 // killed the process instead, and this waits in vain.
 func TestASignalEndsTheMCPServer(t *testing.T) {
 	clearEnv(t)
 	cfg := writeConfig(t, "https://example.test", "k")
 	defer func(orig func(context.Context, ...os.Signal) (context.Context, context.CancelFunc)) {
-		notifyContext = orig
-	}(notifyContext)
+		serve.NotifyContext = orig
+	}(serve.NotifyContext)
 	var registered []os.Signal
-	notifyContext = func(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
+	serve.NotifyContext = func(parent context.Context, sigs ...os.Signal) (context.Context, context.CancelFunc) {
 		registered = sigs
 		ctx, cancel := context.WithCancel(parent)
 		go func() { time.Sleep(100 * time.Millisecond); cancel() }() // the signal arrives

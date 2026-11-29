@@ -1,14 +1,14 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"strings"
+	"net/netip"
+
+	"github.com/nlink-jp/mcptool"
 
 	"github.com/nlink-jp/abuse-lookup/internal/abuseipdb"
 )
@@ -39,107 +39,8 @@ func obj(props map[string]any, required ...string) map[string]any {
 	return s
 }
 
-// decodeArgs decodes a tool's arguments strictly: an argument the tool does not
-// declare is refused by name, and a malformed argument object is refused rather
-// than read as an empty one. Every tool decodes through here.
-//
-// obj() above is only the declared half of org ADR-021 §4 — what a
-// schema-checking client refuses before the call. This is the half that
-// actually refuses, and it is needed because not every client checks the
-// schema. The `_ = json.Unmarshal` this replaces discarded the decode error as
-// well as the unknown field, so both defects were silent in the same way: a
-// misspelt `refresh` returned a cached answer that read as a fresh one, and
-// `{"ip": 123}` ran as if no address had been given.
-func decodeArgs(raw json.RawMessage, into any) error {
-	raw = bytes.TrimSpace(raw)
-	// Omitted or null arguments mean the empty object, not an error: a tool
-	// whose arguments are all optional is legitimately called with none.
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = []byte("{}")
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(into); err != nil {
-		return errors.New("arguments: " + err.Error())
-	}
-	// encoding/json matches names case-insensitively, so "IP" would reach ip.
-	// The schema names every argument exactly; refuse any other spelling by
-	// name, as an undeclared argument is.
-	var names map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &names); err != nil {
-		return errors.New("arguments: " + err.Error())
-	}
-	declared := argNames(into)
-	for n := range names {
-		if !declared(n) {
-			return fmt.Errorf("arguments: json: unknown field %q", n)
-		}
-	}
-	return nil
-}
-
-// argNames reports whether a name is an argument the decode target declares,
-// spelt as declared. A field with an explicit json name accepts that name
-// exactly; a field without one is matched as encoding/json matches it (any
-// case), since no spelling is declared for it; an embedded struct's fields
-// count as the target's own; "-" fields are not arguments. A target that is
-// not a struct (a map, say) declares no names, so every name passes here and
-// is left to the decoder.
-func argNames(into any) func(string) bool {
-	t := reflect.TypeOf(into)
-	for t != nil && t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	if t == nil || t.Kind() != reflect.Struct {
-		return func(string) bool { return true }
-	}
-	exact := map[string]bool{}
-	var loose []string
-	var walk func(reflect.Type)
-	walk = func(t reflect.Type) {
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			tag := f.Tag.Get("json")
-			if tag == "-" {
-				continue
-			}
-			name, _, _ := strings.Cut(tag, ",")
-			if f.Anonymous && name == "" {
-				ft := f.Type
-				for ft.Kind() == reflect.Pointer {
-					ft = ft.Elem()
-				}
-				if ft.Kind() == reflect.Struct {
-					walk(ft)
-					continue
-				}
-			}
-			if !f.IsExported() {
-				continue
-			}
-			if name == "" {
-				loose = append(loose, f.Name)
-			} else {
-				exact[name] = true
-			}
-		}
-	}
-	walk(t)
-	return func(n string) bool {
-		if exact[n] {
-			return true
-		}
-		for _, l := range loose {
-			if strings.EqualFold(l, n) {
-				return true
-			}
-		}
-		return false
-	}
-}
-
 // toolsList returns the advertised tool set with JSON Schema for each input.
-func (s *server) toolsList() []map[string]any {
+func toolsList() []map[string]any {
 	strArray := map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
 	return []map[string]any{
 		{
@@ -169,7 +70,7 @@ func (s *server) toolsList() []map[string]any {
 				"max_age":  map[string]any{"type": "integer", "description": "Report look-back window in days (default 90)."},
 				"page":     map[string]any{"type": "integer", "description": "1-based page number (default 1)."},
 				"per_page": map[string]any{"type": "integer", "description": "Reports per page (default 25)."},
-			}),
+			}, "ip"),
 		},
 		{
 			"name":        "cache_status",
@@ -179,28 +80,35 @@ func (s *server) toolsList() []map[string]any {
 	}
 }
 
-// toolsCall dispatches one call by tool name and builds its result.
-func (s *server) toolsCall(ctx context.Context, name string, args json.RawMessage) toolResult {
-	switch name {
-	case "get_usage":
-		// No arguments — which still means "none", not "any".
-		if err := decodeArgs(args, &struct{}{}); err != nil {
-			return textResult(true, err.Error())
-		}
-		return textResult(false, usageMarkdown)
-	case "check_ip":
-		return s.toolCheckIP(ctx, args)
-	case "get_reports":
-		return s.toolGetReports(ctx, args)
-	case "cache_status":
-		if err := decodeArgs(args, &struct{}{}); err != nil {
-			return textResult(true, err.Error())
-		}
-		return s.toolCacheStatus()
-	default:
-		// Not reached: the protocol layer refuses a tool it did not register.
-		return textResult(true, "unknown tool: "+name)
+// register adds every tool of toolsList to ms, in order, each with its
+// arguments decoded by mcptool before the handler runs (ADR-0002).
+func (s *server) register(ms *mcptool.Server) error {
+	handlers := map[string]func(t mcptool.Tool) error{
+		"get_usage": func(t mcptool.Tool) error {
+			return mcptool.AddNoArgs(ms, t, func(context.Context) (any, error) { return mcptool.Text(usageMarkdown), nil })
+		},
+		"check_ip":    func(t mcptool.Tool) error { return mcptool.Add(ms, t, s.toolCheckIP) },
+		"get_reports": func(t mcptool.Tool) error { return mcptool.Add(ms, t, s.toolGetReports) },
+		"cache_status": func(t mcptool.Tool) error {
+			return mcptool.AddNoArgs(ms, t, func(context.Context) (any, error) { return s.toolCacheStatus() })
+		},
 	}
+	for _, def := range toolsList() {
+		name, _ := def["name"].(string)
+		desc, _ := def["description"].(string)
+		schema, err := json.Marshal(def["inputSchema"])
+		if err != nil {
+			return fmt.Errorf("tool %s: %w", name, err)
+		}
+		add, ok := handlers[name]
+		if !ok {
+			return fmt.Errorf("tool %s has no handler", name)
+		}
+		if err := add(mcptool.Tool{Name: name, Description: desc, InputSchema: schema}); err != nil {
+			return fmt.Errorf("tool %s: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // checkEntry embeds the reputation result so its fields inline into the JSON;
@@ -212,23 +120,22 @@ type checkEntry struct {
 	*abuseipdb.CheckResult
 }
 
-func (s *server) toolCheckIP(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		IP      string   `json:"ip"`
-		IPs     []string `json:"ips"`
-		MaxAge  *int     `json:"max_age"`
-		Verbose bool     `json:"verbose"`
-		Refresh bool     `json:"refresh"`
-	}
-	if err := decodeArgs(args, &a); err != nil {
-		return textResult(true, err.Error())
-	}
+// checkIPArgs are check_ip's arguments; their names are its schema's.
+type checkIPArgs struct {
+	IP      string   `json:"ip"`
+	IPs     []string `json:"ips"`
+	MaxAge  *int     `json:"max_age"`
+	Verbose bool     `json:"verbose"`
+	Refresh bool     `json:"refresh"`
+}
+
+func (s *server) toolCheckIP(ctx context.Context, a checkIPArgs) (any, error) {
 	inputs := a.IPs
 	if a.IP != "" {
 		inputs = append([]string{a.IP}, inputs...)
 	}
 	if len(inputs) == 0 {
-		return textResult(true, "provide 'ip' (string) or 'ips' (array of strings)")
+		return nil, mcptool.NewError(mcptool.CodeMissingArgument, "provide 'ip' (string) or 'ips' (array of strings)").With("one_of", []string{"ip", "ips"})
 	}
 	maxAge := 90
 	if a.MaxAge != nil && *a.MaxAge >= 1 {
@@ -240,14 +147,14 @@ func (s *server) toolCheckIP(ctx context.Context, args json.RawMessage) toolResu
 		outcome, err := s.e.Check(ctx, in, maxAge, a.Verbose, a.Refresh)
 		if err != nil {
 			if errors.Is(err, abuseipdb.ErrRateLimited) {
-				return textResult(true, "AbuseIPDB daily rate limit exceeded; wait for the daily reset before retrying")
+				return nil, mcptool.NewError(CodeRateLimited, rateLimitedMessage)
 			}
 			entries = append(entries, checkEntry{Input: in, Error: err.Error()})
 			continue
 		}
 		entries = append(entries, checkEntry{Input: in, Cached: outcome.FromCache, CheckResult: outcome.Result})
 	}
-	return jsonResult(entries)
+	return entries, nil
 }
 
 // reportsEntry is one page of reports, always inline. The caller bounds the
@@ -263,18 +170,21 @@ type reportsEntry struct {
 	Reports     []abuseipdb.Report `json:"reports"`
 }
 
-func (s *server) toolGetReports(ctx context.Context, args json.RawMessage) toolResult {
-	var a struct {
-		IP      string `json:"ip"`
-		MaxAge  *int   `json:"max_age"`
-		Page    *int   `json:"page"`
-		PerPage *int   `json:"per_page"`
-	}
-	if err := decodeArgs(args, &a); err != nil {
-		return textResult(true, err.Error())
-	}
+// getReportsArgs are get_reports' arguments; their names are its schema's.
+// ip is required: mcptool refuses a call without it.
+type getReportsArgs struct {
+	IP      string `json:"ip"`
+	MaxAge  *int   `json:"max_age"`
+	Page    *int   `json:"page"`
+	PerPage *int   `json:"per_page"`
+}
+
+func (s *server) toolGetReports(ctx context.Context, a getReportsArgs) (any, error) {
 	if a.IP == "" {
-		return textResult(true, "provide 'ip' (a single IP address)")
+		return nil, mcptool.NewError(mcptool.CodeInvalidArguments, "provide 'ip' (a single IP address)").With("argument", "ip")
+	}
+	if _, err := netip.ParseAddr(a.IP); err != nil {
+		return nil, mcptool.Errorf(mcptool.CodeInvalidArguments, "invalid IP address %q", a.IP).With("argument", "ip")
 	}
 	maxAge := 90
 	if a.MaxAge != nil && *a.MaxAge >= 1 {
@@ -289,10 +199,7 @@ func (s *server) toolGetReports(ctx context.Context, args json.RawMessage) toolR
 	}
 	outcome, err := s.e.Reports(ctx, a.IP, maxAge, page, perPage)
 	if err != nil {
-		if errors.Is(err, abuseipdb.ErrRateLimited) {
-			return textResult(true, "AbuseIPDB daily rate limit exceeded; wait for the daily reset before retrying")
-		}
-		return textResult(true, err.Error())
+		return nil, apiError(err)
 	}
 	pg := outcome.Page
 	e := reportsEntry{
@@ -300,14 +207,14 @@ func (s *server) toolGetReports(ctx context.Context, args json.RawMessage) toolR
 		PerPage: pg.PerPage, HasNextPage: pg.NextPageURL != "",
 	}
 	e.Reports = pg.Results
-	return jsonResult([]reportsEntry{e})
+	return []reportsEntry{e}, nil
 }
 
-func (s *server) toolCacheStatus() toolResult {
+func (s *server) toolCacheStatus() (any, error) {
 	c := s.e.Cache()
 	recs, err := c.List()
 	if err != nil {
-		return textResult(true, "cache unreadable: "+err.Error())
+		return nil, mcptool.NewError(CodeCacheError, "cache unreadable: "+err.Error())
 	}
 	fresh := 0
 	for _, r := range recs {
@@ -315,19 +222,30 @@ func (s *server) toolCacheStatus() toolResult {
 			fresh++
 		}
 	}
-	return jsonResult(map[string]any{
+	return map[string]any{
 		"cache_dir": c.Dir(),
 		"ttl":       c.TTL().String(),
 		"entries":   len(recs),
 		"fresh":     fresh,
-	})
+	}, nil
 }
 
-// jsonResult marshals v into a non-error text result.
-func jsonResult(v any) toolResult {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return textResult(true, "encode result: "+err.Error())
+// rateLimitedMessage is the rate_limited error's text, as it always was.
+const rateLimitedMessage = "AbuseIPDB daily rate limit exceeded; wait for the daily reset before retrying"
+
+// apiError gives a failed AbuseIPDB request its code. Its message is the
+// client's, which never carries the key: the key travels in a header, and the
+// request URL holds only the address and the query.
+func apiError(err error) error {
+	var ae *abuseipdb.APIError
+	switch {
+	case errors.Is(err, abuseipdb.ErrRateLimited):
+		return mcptool.NewError(CodeRateLimited, rateLimitedMessage)
+	case errors.Is(err, abuseipdb.ErrNoKey):
+		return mcptool.NewError(CodeNoAPIKey, err.Error())
+	case errors.As(err, &ae):
+		return mcptool.NewError(CodeAPIError, err.Error())
+	default:
+		return mcptool.NewError(CodeRequestFailed, err.Error())
 	}
-	return textResult(false, string(b))
 }

@@ -43,10 +43,12 @@ arguments.
 
 ## Arguments are strict
 
-Every tool refuses an argument it does not declare, naming it:
-`arguments: json: unknown field "maxage"`. A wrong-typed argument is refused the
-same way. Nothing runs before the arguments decode, so a rejected call spends no
-quota and reaches no network — fix the name or the type and call again. This is
+Every tool refuses an argument it does not declare, naming it, and an argument
+of the wrong type. Errors are JSON — `{"code": …, "message": …, "details": …}`
+— with the argument in `details.argument`: `{"code":"invalid_arguments",
+"message":"unknown argument \"maxage\"","details":{"argument":"maxage"}}`.
+Nothing runs before the arguments decode, so a rejected call spends no quota
+and reaches no network — fix the name or the type and call again. This is
 the enforcing half of the closed schemas (org ADR-021 §4); a misspelt `refresh`
 used to be dropped, which returned a cached answer that read as a fresh one.
 
@@ -69,13 +71,18 @@ silently dropped.
 
 ## Recovery table
 
-| Symptom (result text) | What it means | What to do |
+| Symptom (error `code`, or result) | What it means | What to do |
 |---|---|---|
-| `arguments: json: unknown field "…"` | An argument name this tool does not declare — usually a typo | Fix the spelling and call again; the named field is the offending one. No quota was spent |
-| `arguments: json: cannot unmarshal …` | An argument of the wrong JSON type | Check the argument's type in the tool list above and call again |
-| `no AbuseIPDB API key configured` | No key is set | Ask the user to set `ABUSEIPDB_API_KEY` or `[abuseipdb] key` |
-| `AbuseIPDB daily rate limit exceeded` | The 1000/day free quota is used up | Wait for the daily reset; do not retry immediately |
+| `invalid_arguments` | An argument this tool does not declare (usually a typo), one of the wrong JSON type, or a `get_reports` `ip` that is empty or not an IP address; `details.argument` names it | Fix that argument and call again. No quota was spent |
+| `missing_argument`, `details.one_of` | `check_ip` got neither `ip` nor `ips` | Give one of the arguments named |
+| `missing_argument`, `details.argument` | `get_reports` got no `ip` | Give the address |
+| `no_api_key` | No key is set | Ask the user to set `ABUSEIPDB_API_KEY` or `[abuseipdb] key` |
+| `rate_limited` | The daily rate limit is reached: the 1000/day free quota is used up ("AbuseIPDB daily rate limit exceeded") | Wait for the daily reset; do not retry immediately |
+| `api_error` | AbuseIPDB answered with an error status (`HTTP 401`: the key was refused; the message carries AbuseIPDB's own detail) | Fix what the message names; a refused key is the user's to replace |
+| `request_failed` | The request did not complete (network, timeout) or its answer did not decode | Retry later |
+| `cache_error` | `cache_status` cannot read the cache directory | Ask the user to check the cache directory and its permissions |
 | `check_ip` → `{input, error:"invalid IP address …"}` | The input was not a valid IP | Fix the input |
+| `check_ip` → `{input, error:"…"}` | That address's lookup failed (no key, the API's error, the network); the others in the batch are answered | Read the error; it is the message the codes above would carry |
 | `get_reports` → the response is larger than you can hold | `per_page` was too large for your context | Re-request with a smaller `per_page`; walk the rest with `page` |
 | `get_reports` → `has_next_page:true` | More reports exist beyond this page | Request `page+1`; `total` says how many there are in all |
 | `check_ip` → `cached:true` | Result came from the local cache | Expected; pass `refresh:true` for a live value |

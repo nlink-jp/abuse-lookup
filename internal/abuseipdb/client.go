@@ -80,6 +80,9 @@ type Client interface {
 // quota resets.
 var ErrRateLimited = errors.New("abuseipdb: rate limit exceeded")
 
+// ErrNoKey means no API key is configured: no request is sent.
+var ErrNoKey = errors.New("abuseipdb: no API key configured")
+
 // APIError is a non-2xx response with the API-reported detail. The key is never
 // included.
 type APIError struct {
@@ -165,7 +168,7 @@ func (c *HTTPClient) Reports(ctx context.Context, ip string, maxAgeDays, page, p
 // via the Key header and never appears in the URL.
 func (c *HTTPClient) do(ctx context.Context, path string, q url.Values) ([]byte, *RateLimit, error) {
 	if c.Key == "" {
-		return nil, nil, errors.New("abuseipdb: no API key configured")
+		return nil, nil, ErrNoKey
 	}
 	client := c.Client
 	if client == nil {

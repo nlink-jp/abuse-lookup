@@ -18,8 +18,10 @@ offline). Use them side by side to investigate an IP from multiple angles.
   hit costs no API quota.
 - **No third-party dependencies**: the standard library (`net/http` + `net/netip`
   + `encoding/json`);
-  the MCP protocol comes from the organization's module
-  [nlink-jp/mcp](https://github.com/nlink-jp/mcp), written on the same rule.
+  MCP comes from the organization's modules
+  [nlink-jp/mcp](https://github.com/nlink-jp/mcp) (the protocol) and
+  [nlink-jp/mcptool](https://github.com/nlink-jp/mcptool) (argument decoding,
+  structured errors, serving), written on the same rule.
 
 > **Data:** AbuseIPDB (<https://www.abuseipdb.com>). Attribution to AbuseIPDB is
 > **required** when presenting results. This tool queries the API with your own
@@ -128,11 +130,18 @@ also advertises this via the MCP `instructions` field):
 | `cache_status` | — | Cache directory, TTL, entry/fresh counts |
 
 **Arguments are checked strictly.** A call carrying an argument a tool does not
-declare fails, naming it — `arguments: json: unknown field "refresh_"` — rather
-than running without it. A misspelt `refresh` used to be dropped, returning a
+declare fails, naming it — `{"code":"invalid_arguments","message":"unknown
+argument \"refresh_\"","details":{"argument":"refresh_"}}` — rather than
+running without it. A misspelt `refresh` used to be dropped, returning a
 cached answer that read as a freshly fetched one. Wrong-typed arguments are
 refused the same way, and nothing runs before the arguments decode, so a
 rejected call spends no quota. Omitting arguments entirely still means "none".
+
+**Errors are structured.** A tool failure is JSON —
+`{"code": …, "message": …, "details": …}` — with a code to branch on
+(`invalid_arguments`, `missing_argument`, `rate_limited`, `no_api_key`,
+`api_error`, `request_failed`, `cache_error`); the `get_usage` manual lists
+them. The API key never appears in one.
 
 **Caching.** `check_ip` results are cached per `(IP, max_age, verbose)` for the
 configured TTL (default 12h) and returned with `cached: true` without spending

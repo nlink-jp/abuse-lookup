@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The MCP tools run on the organization's tool-conventions module,
+  nlink-jp/mcptool** (ADR-0002, organization ADR-031): arguments are decoded
+  before a tool runs, errors are structured, and the server is run by
+  mcptool's `serve.Run`. What a client sees:
+  - **Errors are JSON with a code**: `{"code": …, "message": …, "details": …}`
+    in place of plain text. An unknown or wrong-typed argument is
+    `invalid_arguments` with the argument in `details.argument` (worded
+    `unknown argument "…"` / `argument "…" must be …`); `check_ip` with
+    neither `ip` nor `ips` is `missing_argument` with `details.one_of`; a
+    failed lookup is `rate_limited`, `no_api_key`, `api_error` or
+    `request_failed`, and an unreadable cache `cache_error`, with today's
+    messages. The `get_usage` manual's recovery table is read by code.
+  - **`get_reports` declares `ip` required** in its schema; left out or
+    `null` it is `missing_argument` naming `ip`, and an empty one or one that
+    is not an IP address is `invalid_arguments` naming it.
+  - Results are JSON on one line (no indentation), and `<`, `>` and `&` arrive
+    unescaped (an `&` in a report's comment no longer arrives as `\u0026`).
+    The values are the same.
+  - With several problems in one call, the first one reported may change
+    (unknown → missing → type).
+
+### Fixed
+
+- `get_reports`' schema did not list its required `ip` under `required`.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added

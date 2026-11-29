@@ -16,8 +16,9 @@ CLI **兼**ローカル MCP サーバー。IP の abuse confidence score・通�
   （`check_ip` / `get_reports` / `cache_status` / `get_usage`）を駆動。
 - **TTL キャッシュ**: `(IP, max-age, verbose)` 単位でキャッシュ。鮮度内のヒットは
   API クォータを消費しません。
-- **サードパーティ製の依存なし**: 標準ライブラリ（`net/http` + `net/netip` + `encoding/json`）。MCP のプロトコルには、同じ規則で書かれた組織の共通モジュール
-  [nlink-jp/mcp](https://github.com/nlink-jp/mcp) を使います。
+- **サードパーティ製の依存なし**: 標準ライブラリ（`net/http` + `net/netip` + `encoding/json`）。MCP には、同じ規則で書かれた組織の共通モジュール
+  [nlink-jp/mcp](https://github.com/nlink-jp/mcp)（プロトコル）と
+  [nlink-jp/mcptool](https://github.com/nlink-jp/mcptool)（引数の読み取り・構造化されたエラー・起動）を使います。
 
 > **データ:** AbuseIPDB (<https://www.abuseipdb.com>)。結果を提示する際は
 > AbuseIPDB への**クレジット表記が必須**です。本ツールは各自のキーで API を照会し、
@@ -120,11 +121,16 @@ claude mcp add abuse-lookup -- /path/to/abuse-lookup mcp
 | `cache_status` | — | キャッシュのディレクトリ・TTL・件数 |
 
 **引数は厳格に検査されます.** ツールが宣言していない引数を含む呼び出しは、その
-名前を挙げて失敗します（`arguments: json: unknown field "refresh_"`）。従来は
+名前を挙げて失敗します（`{"code":"invalid_arguments","message":"unknown argument \"refresh_\"","details":{"argument":"refresh_"}}`）。従来は
 無視して実行していたため、`refresh` の綴り間違いはキャッシュ結果をライブ取得の
 結果として返していました。型が違う引数も同様に拒否されます。引数のデコードより
 前には何も実行しないので、拒否された呼び出しはクォータを消費しません。引数を
 まったく渡さない呼び出しは従来どおり「引数なし」として扱われます。
+
+**エラーは構造化されています.** ツールの失敗は `{"code": …, "message": …, "details": …}`
+の JSON で、分岐に使えるコード（`invalid_arguments`・`missing_argument`・`rate_limited`・
+`no_api_key`・`api_error`・`request_failed`・`cache_error`）を持ちます。一覧は `get_usage`
+の説明書にあります。API キーがエラーに出ることはありません。
 
 **キャッシュ.** `check_ip` の結果は `(IP, max_age, verbose)` 単位で設定 TTL（既定
 12h）だけキャッシュされ、`cached: true` として**クォータを消費せず**返されます。

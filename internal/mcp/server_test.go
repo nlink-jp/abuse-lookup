@@ -3,25 +3,33 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nlink-jp/mcptool"
+
 	"github.com/nlink-jp/abuse-lookup/internal/abuseipdb"
 	"github.com/nlink-jp/abuse-lookup/internal/config"
 	"github.com/nlink-jp/abuse-lookup/internal/engine"
-	"github.com/nlink-jp/mcp/client"
 )
 
 type mockClient struct {
 	check   *abuseipdb.CheckResult
 	reports *abuseipdb.ReportsPage
+	err     error // returned by every call when set
 	checks  int
+	calls   int
 }
 
 func (m *mockClient) Check(_ context.Context, ip string, _ int, _ bool) (*abuseipdb.CheckResult, *abuseipdb.RateLimit, error) {
+	m.calls++
+	if m.err != nil {
+		return nil, nil, m.err
+	}
 	m.checks++
 	r := *m.check
 	r.IPAddress = ip
@@ -29,6 +37,10 @@ func (m *mockClient) Check(_ context.Context, ip string, _ int, _ bool) (*abusei
 }
 
 func (m *mockClient) Reports(_ context.Context, _ string, _, _, _ int) (*abuseipdb.ReportsPage, *abuseipdb.RateLimit, error) {
+	m.calls++
+	if m.err != nil {
+		return nil, nil, m.err
+	}
 	return m.reports, &abuseipdb.RateLimit{Remaining: 900}, nil
 }
 
@@ -55,109 +67,52 @@ func newEngine(t *testing.T, mc *mockClient) *engine.Engine {
 	return engine.New(cfg, mc)
 }
 
-type rawResp struct {
-	ID     json.RawMessage `json:"id"`
-	Result json.RawMessage `json:"result"`
-	Error  *rpcError       `json:"error"`
-}
-
-func drive(t *testing.T, e *engine.Engine, requests ...string) []rawResp {
-	t.Helper()
-	out := serveOverClient(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, e, "test-ver", in, w)
-	}, strings.Join(requests, "\n")+"\n")
-	var resps []rawResp
-	dec := json.NewDecoder(out)
-	for {
-		var r rawResp
-		if err := dec.Decode(&r); err == io.EOF {
-			break
-		} else if err != nil {
-			t.Fatalf("decode response: %v (buffer: %s)", err, out.String())
-		}
-		resps = append(resps, r)
-	}
-	return resps
-}
-
-func callText(t *testing.T, result json.RawMessage) (string, bool) {
-	t.Helper()
-	var tr toolResult
-	if err := json.Unmarshal(result, &tr); err != nil {
-		t.Fatalf("unmarshal toolResult: %v", err)
-	}
-	if len(tr.Content) == 0 {
-		t.Fatal("empty content")
-	}
-	return tr.Content[0].Text, tr.IsError
-}
-
-func TestServeSequence(t *testing.T) {
+func TestToolsOverTheProtocol(t *testing.T) {
 	mc := &mockClient{
 		check:   &abuseipdb.CheckResult{AbuseConfidenceScore: 100, CountryCode: "CN"},
 		reports: &abuseipdb.ReportsPage{Total: 2, Page: 1, Count: 2, PerPage: 25, Results: makeReports(2)},
 	}
-	e := newEngine(t, mc)
-	resps := drive(t, e,
-		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
-		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"check_ip","arguments":{"ip":"8.8.8.8"}}}`,
-		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_reports","arguments":{"ip":"8.8.8.8"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cache_status"}}`,
-	)
-	if len(resps) != 5 {
-		t.Fatalf("got %d responses, want 5", len(resps))
+	cl := open(t, newEngine(t, mc))
+	if name := cl.Server().Name; name != "abuse-lookup" {
+		t.Errorf("serverInfo.name = %q", name)
 	}
-
-	var initRes struct {
-		ServerInfo   struct{ Name string } `json:"serverInfo"`
-		Instructions string                `json:"instructions"`
+	if got := cl.Instructions(); got != Instructions || !strings.Contains(got, "get_usage") {
+		t.Errorf("instructions = %q, want the package's Instructions", got)
 	}
-	_ = json.Unmarshal(resps[0].Result, &initRes)
-	if initRes.ServerInfo.Name != "abuse-lookup" {
-		t.Errorf("serverInfo.name = %q", initRes.ServerInfo.Name)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	list, err := cl.ListTools(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(initRes.Instructions, "get_usage") {
-		t.Errorf("instructions should mention get_usage: %q", initRes.Instructions)
+	var names []string
+	for _, tl := range list.Tools {
+		names = append(names, tl.Name)
 	}
-
-	var listRes struct {
-		Tools []struct{ Name string } `json:"tools"`
+	// The listing keeps toolsList's order (get_usage first).
+	if got := strings.Join(names, ","); got != "get_usage,check_ip,get_reports,cache_status" {
+		t.Errorf("tools = %s", got)
 	}
-	_ = json.Unmarshal(resps[1].Result, &listRes)
-	if len(listRes.Tools) != 4 {
-		t.Errorf("tools = %d, want 4", len(listRes.Tools))
-	}
-
-	text, isErr := callText(t, resps[2].Result)
-	if isErr || !strings.Contains(text, `"abuseConfidenceScore": 100`) || !strings.Contains(text, `"cached": false`) {
+	if text, isErr := call(t, cl, "check_ip", `{"ip":"8.8.8.8"}`); isErr || !strings.Contains(text, `"abuseConfidenceScore":100`) || !strings.Contains(text, `"cached":false`) {
 		t.Errorf("check_ip text = %s (isErr=%v)", text, isErr)
 	}
-
-	text, _ = callText(t, resps[3].Result)
-	if !strings.Contains(text, `"total": 2`) || !strings.Contains(text, `"reports"`) {
+	if text, _ := call(t, cl, "get_reports", `{"ip":"8.8.8.8"}`); !strings.Contains(text, `"total":2`) || !strings.Contains(text, `"reports"`) {
 		t.Errorf("get_reports text = %s", text)
 	}
-
-	text, _ = callText(t, resps[4].Result)
-	if !strings.Contains(text, `"entries": 1`) {
+	if text, _ := call(t, cl, "cache_status", ""); !strings.Contains(text, `"entries":1`) {
 		t.Errorf("cache_status text = %s", text)
 	}
 }
 
 func TestCheckIPCacheAcrossCalls(t *testing.T) {
 	mc := &mockClient{check: &abuseipdb.CheckResult{AbuseConfidenceScore: 50}}
-	e := newEngine(t, mc)
-	resps := drive(t, e,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_ip","arguments":{"ip":"1.2.3.4"}}}`,
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"check_ip","arguments":{"ip":"1.2.3.4"}}}`,
-	)
-	t1, _ := callText(t, resps[0].Result)
-	t2, _ := callText(t, resps[1].Result)
-	if !strings.Contains(t1, `"cached": false`) {
+	cl := open(t, newEngine(t, mc))
+	t1, _ := call(t, cl, "check_ip", `{"ip":"1.2.3.4"}`)
+	t2, _ := call(t, cl, "check_ip", `{"ip":"1.2.3.4"}`)
+	if !strings.Contains(t1, `"cached":false`) {
 		t.Errorf("first call should not be cached: %s", t1)
 	}
-	if !strings.Contains(t2, `"cached": true`) {
+	if !strings.Contains(t2, `"cached":true`) {
 		t.Errorf("second call should be cached: %s", t2)
 	}
 	if mc.checks != 1 {
@@ -165,13 +120,9 @@ func TestCheckIPCacheAcrossCalls(t *testing.T) {
 	}
 }
 
+// One bad address is an entry's error, not the call's.
 func TestCheckIPInvalid(t *testing.T) {
-	mc := &mockClient{check: &abuseipdb.CheckResult{}}
-	e := newEngine(t, mc)
-	resps := drive(t, e,
-		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"check_ip","arguments":{"ip":"not-an-ip"}}}`,
-	)
-	text, isErr := callText(t, resps[0].Result)
+	text, isErr := call(t, open(t, newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})), "check_ip", `{"ip":"not-an-ip"}`)
 	if isErr {
 		t.Fatalf("per-entry error should not mark whole result as error: %s", text)
 	}
@@ -180,15 +131,98 @@ func TestCheckIPInvalid(t *testing.T) {
 	}
 }
 
+// Neither ip nor ips is a missing one-of argument (ADR-0002).
+func TestCheckIPRequiresAnAddress(t *testing.T) {
+	mc := &mockClient{check: &abuseipdb.CheckResult{}}
+	cl := open(t, newEngine(t, mc))
+	for _, args := range []string{`{}`, `{"ip":""}`, `{"ips":[]}`} {
+		te := toolErr(t, cl, "check_ip", args)
+		got, _ := te.Details["one_of"].([]any)
+		if te.Code != mcptool.CodeMissingArgument || len(got) != 2 || got[0] != "ip" || got[1] != "ips" || te.Details["argument"] != nil {
+			t.Errorf("%s: %+v", args, te)
+		}
+	}
+	if mc.calls != 0 {
+		t.Errorf("a refused call reached AbuseIPDB %d times", mc.calls)
+	}
+}
+
+// get_reports' ip is required by its schema (ADR-0002): left out or null it
+// is missing_argument, empty or not an address it is invalid_arguments, all
+// naming ip, and none of them reaches AbuseIPDB.
+func TestGetReportsRequiresAnAddress(t *testing.T) {
+	mc := &mockClient{reports: &abuseipdb.ReportsPage{}}
+	cl := open(t, newEngine(t, mc))
+	for _, args := range []string{`{}`, `{"ip":null}`, `{"page":2}`} {
+		if te := toolErr(t, cl, "get_reports", args); te.Code != mcptool.CodeMissingArgument || te.Details["argument"] != "ip" {
+			t.Errorf("%s: %+v, want missing_argument naming ip", args, te)
+		}
+	}
+	for _, args := range []string{`{"ip":""}`, `{"ip":"not-an-ip"}`} {
+		if te := toolErr(t, cl, "get_reports", args); te.Code != mcptool.CodeInvalidArguments || te.Details["argument"] != "ip" {
+			t.Errorf("%s: %+v, want invalid_arguments naming ip", args, te)
+		}
+	}
+	if te := toolErr(t, cl, "get_reports", `{"ip":"not-an-ip"}`); te.Message != `invalid IP address "not-an-ip"` {
+		t.Errorf("message = %q, want today's", te.Message)
+	}
+	if mc.calls != 0 {
+		t.Errorf("a refused call reached AbuseIPDB %d times", mc.calls)
+	}
+}
+
+// A failed AbuseIPDB request has a code for what failed (ADR-0002); the
+// rate limit keeps today's message.
+func TestAFailedRequestHasACode(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("%w: daily limit", abuseipdb.ErrRateLimited), CodeRateLimited},
+		{abuseipdb.ErrNoKey, CodeNoAPIKey},
+		{&abuseipdb.APIError{StatusCode: 401, Detail: "Authentication failed."}, CodeAPIError},
+		{errors.New("abuseipdb: request failed: dial tcp: refused"), CodeRequestFailed},
+	} {
+		te := toolErr(t, open(t, newEngine(t, &mockClient{err: c.err})), "get_reports", `{"ip":"1.2.3.4"}`)
+		if te.Code != c.want {
+			t.Errorf("%v: %+v, want %s", c.err, te, c.want)
+		}
+		if c.want == CodeRateLimited && te.Message != rateLimitedMessage {
+			t.Errorf("rate_limited message = %q", te.Message)
+		}
+	}
+	// check_ip stops on the rate limit — the rest of the batch would spend
+	// nothing but fail the same way — and keeps other failures per address.
+	if te := toolErr(t, open(t, newEngine(t, &mockClient{err: abuseipdb.ErrRateLimited})), "check_ip", `{"ips":["1.2.3.4","5.6.7.8"]}`); te.Code != CodeRateLimited {
+		t.Errorf("check_ip rate limit: %+v", te)
+	}
+	text, isErr := call(t, open(t, newEngine(t, &mockClient{err: abuseipdb.ErrNoKey})), "check_ip", `{"ip":"1.2.3.4"}`)
+	if isErr || !strings.Contains(text, "no API key configured") {
+		t.Errorf("check_ip without a key: %s (isErr=%v), want the failure in the entry", text, isErr)
+	}
+}
+
+// A cache directory that cannot be read is cache_error (ADR-0002).
+func TestAnUnreadableCacheIsCacheError(t *testing.T) {
+	e := newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})
+	dir := e.Cache().Dir()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if te := toolErr(t, open(t, e), "cache_status", ""); te.Code != CodeCacheError || !strings.HasPrefix(te.Message, "cache unreadable: ") {
+		t.Errorf("%+v", te)
+	}
+}
+
 func TestGetReportsReturnsWholePageInline(t *testing.T) {
 	mc := &mockClient{reports: &abuseipdb.ReportsPage{
 		Total: 100, Page: 1, Count: 30, PerPage: 30,
 		NextPageURL: "/api/v2/reports?page=2", Results: makeReports(30),
 	}}
-	e := newEngine(t, mc)
-	req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_reports","arguments":{"ip":"1.2.3.4","per_page":30}}}`
-	resps := drive(t, e, req)
-	text, isErr := callText(t, resps[0].Result)
+	text, isErr := call(t, open(t, newEngine(t, mc)), "get_reports", `{"ip":"1.2.3.4","per_page":30}`)
 	if isErr {
 		t.Fatalf("unexpected error: %s", text)
 	}
@@ -221,7 +255,7 @@ func TestGetReportsReturnsWholePageInline(t *testing.T) {
 func TestGetReportsPagingReachesEveryReport(t *testing.T) {
 	all := makeReports(5)
 	mc := &mockClient{}
-	e := newEngine(t, mc)
+	cl := open(t, newEngine(t, mc))
 
 	seen := map[string]bool{}
 	for page := 1; page <= 3; page++ {
@@ -237,8 +271,7 @@ func TestGetReportsPagingReachesEveryReport(t *testing.T) {
 		if hi < len(all) {
 			mc.reports.NextPageURL = "/api/v2/reports?page=" + fmt.Sprint(page+1)
 		}
-		req := fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_reports","arguments":{"ip":"1.2.3.4","page":%d,"per_page":2}}}`, page)
-		text, isErr := callText(t, drive(t, e, req)[0].Result)
+		text, isErr := call(t, cl, "get_reports", fmt.Sprintf(`{"ip":"1.2.3.4","page":%d,"per_page":2}`, page))
 		if isErr {
 			t.Fatalf("page %d: %s", page, text)
 		}
@@ -258,31 +291,8 @@ func TestGetReportsPagingReachesEveryReport(t *testing.T) {
 }
 
 func TestGetUsageManual(t *testing.T) {
-	e := newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})
-	resps := drive(t, e, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_usage"}}`)
-	text, isErr := callText(t, resps[0].Result)
-	if isErr || !strings.Contains(text, "Recovery table") || !strings.Contains(text, "per_page") {
+	text, isErr := call(t, open(t, newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})), "get_usage", "")
+	if isErr || text != usageMarkdown || !strings.Contains(text, "Recovery table") || !strings.Contains(text, "per_page") {
 		t.Errorf("get_usage manual incomplete: isErr=%v", isErr)
-	}
-}
-
-// ADR-030 §7: the server against the three probe clients (legacy only,
-// dual-era, modern only).
-func TestAgainstTheProbeClients(t *testing.T) {
-	e := newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})
-	probeMatrix(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, e, "test-ver", in, w)
-	})
-}
-
-// The client that opens the server receives the instructions — the hint that
-// points it at get_usage — whichever era it opens in.
-func TestOpeningCarriesTheInstructions(t *testing.T) {
-	e := newEngine(t, &mockClient{check: &abuseipdb.CheckResult{}})
-	cl := openWith(t, func(ctx context.Context, in io.Reader, w io.Writer) error {
-		return Serve(ctx, e, "test-ver", in, w)
-	}, client.Options{})
-	if got := cl.Instructions(); got != Instructions {
-		t.Errorf("instructions = %q, want the package's Instructions", got)
 	}
 }
