@@ -129,7 +129,7 @@ claude mcp add abuse-lookup -- /path/to/abuse-lookup mcp
 
 **エラーは構造化されています.** ツールの失敗は `{"code": …, "message": …, "details": …}`
 の JSON で、分岐に使えるコード（`invalid_arguments`・`missing_argument`・`rate_limited`・
-`no_api_key`・`api_error`・`request_failed`・`cache_error`）を持ちます。一覧は `get_usage`
+`no_api_key`・`api_error`・`request_failed`・`cache_error`・`internal_error`）を持ちます。一覧は `get_usage`
 の説明書にあります。API キーがエラーに出ることはありません。
 
 **キャッシュ.** `check_ip` の結果は `(IP, max_age, verbose)` 単位で設定 TTL（既定

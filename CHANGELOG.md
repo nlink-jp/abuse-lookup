@@ -20,8 +20,10 @@ All notable changes to this project are documented here. The format follows
     `request_failed`, and an unreadable cache `cache_error`, with today's
     messages. The `get_usage` manual's recovery table is read by code.
   - **`get_reports` declares `ip` required** in its schema; left out or
-    `null` it is `missing_argument` naming `ip`, and an empty one or one that
-    is not an IP address is `invalid_arguments` naming it.
+    `null` it is `missing_argument` naming `ip` (worded `missing required
+    argument "ip"`, where it was `provide 'ip' (a single IP address)`), and an
+    empty one or one that is not an IP address is `invalid_arguments` naming
+    it, with today's message.
   - Results are JSON on one line (no indentation), and `<`, `>` and `&` arrive
     unescaped (an `&` in a report's comment no longer arrives as `\u0026`).
     The values are the same.

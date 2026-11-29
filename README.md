@@ -140,7 +140,7 @@ rejected call spends no quota. Omitting arguments entirely still means "none".
 **Errors are structured.** A tool failure is JSON —
 `{"code": …, "message": …, "details": …}` — with a code to branch on
 (`invalid_arguments`, `missing_argument`, `rate_limited`, `no_api_key`,
-`api_error`, `request_failed`, `cache_error`); the `get_usage` manual lists
+`api_error`, `request_failed`, `cache_error`, `internal_error`); the `get_usage` manual lists
 them. The API key never appears in one.
 
 **Caching.** `check_ip` results are cached per `(IP, max_age, verbose)` for the

@@ -41,7 +41,7 @@ Follow mcptool's migration policy (`docs/en/migration.md`, up to v0.1.5), as asn
 | `cache_status` cannot read the cache | `cache_error` | — |
 
    - An unknown name or a wrong type is `invalid_arguments` (mcptool).
-   - The messages are today's, word for word (including `rate_limited`'s "wait for the daily reset" and `invalid IP address "…"`).
+   - The messages are today's, word for word (including `rate_limited`'s "wait for the daily reset" and `invalid IP address "…"`) — except that `get_reports` with `ip` left out or `null` is refused by mcptool, so its message changes from `provide 'ip' (a single IP address)` to mcptool's `missing required argument "ip"` (an empty `ip` keeps today's).
    - `check_ip` keeps one address's failure in that entry's `error` and answers the rest, as today. Only the rate limit refuses the whole call, as `rate_limited` (as today).
    - `abuseipdb` gains `ErrNoKey` so the missing key can be told apart (same wording).
    - **The key never appears in an error.** It travels in the `Key` header; the request URL holds the address and the query only, so the URL inside the `*url.Error` that `request_failed` carries holds no key either (a test pins it).
@@ -62,7 +62,7 @@ Follow mcptool's migration policy (`docs/en/migration.md`, up to v0.1.5), as asn
 - With several problems in one call, the first one reported may change (unknown → missing → type).
 - A result that cannot be encoded (none of today's results can fail to) is mcptool's `internal_error`, not the plain-text `encode result: …`; the manual's recovery table gains its row.
 - The failures answered in plain text become the coded JSON of the table above.
-- `get_reports`' schema declares `ip` required (1 above).
+- `get_reports`' schema declares `ip` required (1 above); a call without `ip` gets mcptool's wording (2 above).
 - The manual's (`usage.md`) recovery table is rewritten to be read by code, not by wording.
 
 These changes share one commit: each follows from swapping the shell for mcptool, and none can be had without the others.

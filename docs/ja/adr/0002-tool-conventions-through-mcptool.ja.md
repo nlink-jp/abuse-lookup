@@ -41,7 +41,7 @@ mcptool の移行の方針（`docs/ja/migration.ja.md`、v0.1.5 まで）に、a
 | `cache_status` がキャッシュを読めない | `cache_error` | — |
 
    - 未知の名前・型の誤りは `invalid_arguments` になる（mcptool）。
-   - 文言は、いまの文をそのまま使う（`rate_limited` の「日ごとのリセットを待つ」一文、`invalid IP address "…"` も含む）。
+   - 文言は、いまの文をそのまま使う（`rate_limited` の「日ごとのリセットを待つ」一文、`invalid IP address "…"` も含む）。ただし `get_reports` に `ip` が無い・`null` の呼び出しは、mcptool が断るので、文言が `provide 'ip' (a single IP address)` から mcptool の `missing required argument "ip"` に変わる（空の `ip` は、いまの文のまま）。
    - `check_ip` は、1 つのアドレスの失敗を、いまと同じくその項目の `error` に入れて残りを答える。上限に達したときだけ、呼び出し全体を `rate_limited` で断る（いまと同じ）。
    - キーを見分けるために、`abuseipdb` に `ErrNoKey` を足す（文言は同じ）。
    - **キーは誤りの文に出ない。** キーは `Key` ヘッダで送り、要求の URL はアドレスと問い合わせだけを持つ。`request_failed` が運ぶ `*url.Error` の URL にもキーは無い（試験で押さえる）。
@@ -62,7 +62,7 @@ mcptool の移行の方針（`docs/ja/migration.ja.md`、v0.1.5 まで）に、a
 - 誤りが重なった呼び出しで、最初に返す誤りが変わりうる（未知 → 必須 → 型の順）。
 - 結果を書き出せないとき（いまの結果では起きない）は、平文の `encode result: …` ではなく、mcptool の `internal_error` になる。説明書の回復の表に行を足す。
 - 平文で返していた失敗は、上の表のコードの JSON になる。
-- `get_reports` のスキーマが `ip` を必須と宣言する（上の 1）。
+- `get_reports` のスキーマが `ip` を必須と宣言する（上の 1）。`ip` の無い呼び出しの文言は mcptool のものになる（上の 2）。
 - 説明書（`usage.md`）の回復の表は、文言ではなくコードで引くように書き直す。
 
 これらの変化は 1 つのコミットにまとめる。どれも殻を mcptool に替えたことから生じ、ほかと切り離しては得られない。

@@ -92,9 +92,12 @@ internal/mcp/           MCP tools on nlink-jp/mcptool (protocol: nlink-jp/mcp, b
   IPs via `parseInterspersed` (Go's `flag` otherwise stops at the first
   non-flag). Keep using it if you add positional commands.
 - **`mcp` starts without a key:** so `get_usage` / `cache_status` still work;
-  API-backed tools answer `no_api_key` (`check_ip` per address) when no key is
-  configured. The key travels in the `Key` header only;
-  `TestTheKeyNeverReachesAURLOrAnError` pins that no URL or error carries it.
+  API-backed tools fail when no key is configured: `get_reports` as
+  `no_api_key`, `check_ip` per address (the entry's `error` holds the
+  message). The key travels in the `Key` header only;
+  `TestTheKeyNeverReachesAURLOrAnError` pins that no URL or error carries it,
+  and the client refuses every redirect, since net/http would forward `Key`
+  to the redirect's host (`TestARedirectIsNotFollowedWithTheKey`).
 - **Tool schemas are closed and mcptool enforces it.** Every `inputSchema`
   is built by `obj()` in `internal/mcp/tools.go`, which sets
   `additionalProperties: false` (org ADR-021 §10); `mcptool.Add` refuses to
