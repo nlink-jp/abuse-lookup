@@ -74,6 +74,7 @@ silently dropped.
 | Symptom (error `code`, or result) | What it means | What to do |
 |---|---|---|
 | `invalid_arguments` | An argument this tool does not declare (usually a typo), one of the wrong JSON type, or a `get_reports` `ip` that is empty or not an IP address; `details.argument` names it | Fix that argument and call again. No quota was spent |
+| `internal_error` | A failure of the server's own (a result that could not be encoded), not caused by the arguments | Report it; calling again will not help |
 | `missing_argument`, `details.one_of` | `check_ip` got neither `ip` nor `ips` | Give one of the arguments named |
 | `missing_argument`, `details.argument` | `get_reports` got no `ip` | Give the address |
 | `no_api_key` | No key is set | Ask the user to set `ABUSEIPDB_API_KEY` or `[abuseipdb] key` |

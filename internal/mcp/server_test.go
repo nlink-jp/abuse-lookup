@@ -144,7 +144,8 @@ func TestCheckIPRequiresAnAddress(t *testing.T) {
 	for _, args := range []string{`{}`, `{"ip":""}`, `{"ips":[]}`} {
 		te := toolErr(t, cl, "check_ip", args)
 		got, _ := te.Details["one_of"].([]any)
-		if te.Code != mcptool.CodeMissingArgument || len(got) != 2 || got[0] != "ip" || got[1] != "ips" || te.Details["argument"] != nil {
+		if te.Code != mcptool.CodeMissingArgument || len(got) != 2 || got[0] != "ip" || got[1] != "ips" || te.Details["argument"] != nil ||
+			te.Message != "provide 'ip' (string) or 'ips' (array of strings)" {
 			t.Errorf("%s: %+v", args, te)
 		}
 	}
@@ -170,6 +171,9 @@ func TestGetReportsRequiresAnAddress(t *testing.T) {
 		}
 	}
 	if te := toolErr(t, cl, "get_reports", `{"ip":"not-an-ip"}`); te.Message != `invalid IP address "not-an-ip"` {
+		t.Errorf("message = %q, want today's", te.Message)
+	}
+	if te := toolErr(t, cl, "get_reports", `{"ip":""}`); te.Message != "provide 'ip' (a single IP address)" {
 		t.Errorf("message = %q, want today's", te.Message)
 	}
 	if mc.calls != 0 {
