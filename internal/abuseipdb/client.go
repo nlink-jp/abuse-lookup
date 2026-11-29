@@ -80,6 +80,9 @@ type Client interface {
 // quota resets.
 var ErrRateLimited = errors.New("abuseipdb: rate limit exceeded")
 
+// errRedirect refuses a redirect, so the key is never sent to another host.
+var errRedirect = errors.New("redirect refused: the API key is sent to the configured host only")
+
 // ErrNoKey means no API key is configured: no request is sent.
 var ErrNoKey = errors.New("abuseipdb: no API key configured")
 
@@ -170,10 +173,16 @@ func (c *HTTPClient) do(ctx context.Context, path string, q url.Values) ([]byte,
 	if c.Key == "" {
 		return nil, nil, ErrNoKey
 	}
-	client := c.Client
-	if client == nil {
-		client = http.DefaultClient
+	// A redirect is never followed: net/http forwards a custom header such as
+	// Key to whatever host a redirect names (it strips only Authorization and
+	// Cookie), possibly over plain HTTP. The caller's client is copied, not
+	// changed.
+	client := &http.Client{}
+	if c.Client != nil {
+		cp := *c.Client
+		client = &cp
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return errRedirect }
 	endpoint, err := url.Parse(c.BaseURL + path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("abuseipdb: invalid base URL %q: %w", c.BaseURL, err)

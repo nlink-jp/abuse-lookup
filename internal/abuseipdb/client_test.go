@@ -214,3 +214,33 @@ func TestTheKeyNeverReachesAURLOrAnError(t *testing.T) {
 		t.Errorf("the transport error = %v", errs[4])
 	}
 }
+
+// A redirect is refused, not followed: net/http forwards a custom header such
+// as Key to whatever host a redirect names (it strips only Authorization and
+// Cookie), so following one would hand the key to that host — over plain
+// HTTP if the redirect said so.
+func TestARedirectIsNotFollowedWithTheKey(t *testing.T) {
+	const key = "k3y-SECRET-value"
+	var leaked bool
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Key") != "" {
+			leaked = true
+		}
+		_, _ = w.Write([]byte(okBody))
+	}))
+	defer elsewhere.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer api.Close()
+	for _, c := range []*HTTPClient{NewHTTPClient(api.URL, key), {BaseURL: api.URL, Key: key, Client: &http.Client{}}} {
+		if _, _, err := c.Check(context.Background(), "1.2.3.4", 90, false); err == nil {
+			t.Error("a redirected request succeeded")
+		} else if strings.Contains(err.Error(), key) {
+			t.Errorf("the error carries the key: %v", err)
+		}
+	}
+	if leaked {
+		t.Error("the key reached the host the redirect named")
+	}
+}

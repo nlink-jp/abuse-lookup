@@ -34,6 +34,15 @@ All notable changes to this project are documented here. The format follows
 
 - `get_reports`' schema did not list its required `ip` under `required`.
 
+### Security
+
+- **A redirect is no longer followed with the API key.** net/http forwards a
+  custom header such as `Key` to whatever host a redirect names, so an API
+  host or a configured `base_url` answering with a redirect would have sent
+  the key there — over plain HTTP if the redirect said so. The client now
+  refuses every redirect; the lookup fails as `request_failed` (the CLI's
+  `check` and `reports` fail the same way).
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
