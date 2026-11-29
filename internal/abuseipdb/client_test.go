@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,57 @@ func TestReportsRateLimited(t *testing.T) {
 	c := NewHTTPClient(srv.URL, "secret")
 	if _, _, err := c.Reports(context.Background(), "1.2.3.4", 90, 1, 25); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("err = %v, want ErrRateLimited", err)
+	}
+}
+
+// The key travels in the Key header only: no request URL carries it, and no
+// error — a refused connection, an error status, a rate limit, an answer that
+// does not decode — repeats it. A transport error wraps a *url.Error that
+// quotes the whole request URL, so this is what keeps a failed lookup from
+// printing the key in an MCP result or on stderr.
+func TestTheKeyNeverReachesAURLOrAnError(t *testing.T) {
+	const key = "k3y-SECRET-value"
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.String())
+		switch r.URL.Query().Get("ipAddress") {
+		case "1.1.1.1":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"errors":[{"detail":"Authentication failed."}]}`))
+		case "2.2.2.2":
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"errors":[{"detail":"Daily rate limit exceeded."}]}`))
+		default:
+			_, _ = w.Write([]byte(`not json`))
+		}
+	}))
+	c := NewHTTPClient(srv.URL, key)
+	var errs []error
+	for _, ip := range []string{"1.1.1.1", "2.2.2.2", "3.3.3.3"} {
+		_, _, err := c.Check(context.Background(), ip, 90, false)
+		errs = append(errs, err)
+	}
+	_, _, err := c.Reports(context.Background(), "3.3.3.3", 90, 1, 25)
+	errs = append(errs, err)
+	srv.Close()
+	// The server is gone: the request fails in transport, quoting its URL.
+	_, _, err = c.Check(context.Background(), "4.4.4.4", 90, false)
+	errs = append(errs, err)
+
+	for _, u := range seen {
+		if strings.Contains(u, key) {
+			t.Errorf("a request URL carries the key: %s", u)
+		}
+	}
+	for i, err := range errs {
+		if err == nil {
+			t.Fatalf("call %d did not fail", i)
+		}
+		if strings.Contains(err.Error(), key) {
+			t.Errorf("call %d's error carries the key: %v", i, err)
+		}
+	}
+	if !strings.Contains(errs[4].Error(), "request failed") {
+		t.Errorf("the transport error = %v", errs[4])
 	}
 }
