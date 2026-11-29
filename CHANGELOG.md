@@ -27,6 +27,8 @@ All notable changes to this project are documented here. The format follows
     The values are the same.
   - With several problems in one call, the first one reported may change
     (unknown → missing → type).
+  - A result that cannot be encoded (none of today's can fail to) is
+    `internal_error`; it used to be the plain text `encode result: …`.
 
 ### Fixed
 

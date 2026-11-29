@@ -45,7 +45,7 @@ Follow mcptool's migration policy (`docs/en/migration.md`, up to v0.1.5), as asn
    - `check_ip` keeps one address's failure in that entry's `error` and answers the rest, as today. Only the rate limit refuses the whole call, as `rate_limited` (as today).
    - `abuseipdb` gains `ErrNoKey` so the missing key can be told apart (same wording).
    - **The key never appears in an error.** It travels in the `Key` header; the request URL holds the address and the query only, so the URL inside the `*url.Error` that `request_failed` carries holds no key either (a test pins it).
-3. **Serving (policy §2.3)**: `cmdMCP` builds the server with `mcp.New(eng, version)` and runs it with `serve.Run`, passing `serve.Options{Stdin: in, Stdout: out}`. `notifyContext` goes; the signal test uses the `serve.NotifyContext` hook.
+3. **Serving (policy §2.3)**: `cmdMCP` builds the server with `mcp.New(eng, version)` and runs it with `serve.Run`, passing `serve.Options{Stdin: in, Stdout: out}`. `notifyContext` goes; the signal test uses the `serve.NotifyContext` hook. mcptool's default options (`Workers` 1, `QueueDepth` 256, a logger of Warn and above to stderr) are today's values (ADR-0001's decision 2).
 4. **Tests (policy §5)**:
    - The tool tests are rewritten on `tooltest`.
    - One `tooltest.ProbeMatrix` and one `tooltest.SchemaContract` (no tool returns a path).
@@ -60,6 +60,7 @@ Follow mcptool's migration policy (`docs/en/migration.md`, up to v0.1.5), as asn
 - `<`, `>` and `&` arrive unescaped: an `&` in a report's `comment` or an ISP's name arrives as `&`, not `\u0026`.
 - An argument error is `{code, message, details}` JSON instead of plain text (`arguments: json: unknown field "…"`): the code is `invalid_arguments`, with the name in `details.argument`, worded `unknown argument "…"` / `argument "…" must be …`.
 - With several problems in one call, the first one reported may change (unknown → missing → type).
+- A result that cannot be encoded (none of today's results can fail to) is mcptool's `internal_error`, not the plain-text `encode result: …`; the manual's recovery table gains its row.
 - The failures answered in plain text become the coded JSON of the table above.
 - `get_reports`' schema declares `ip` required (1 above).
 - The manual's (`usage.md`) recovery table is rewritten to be read by code, not by wording.
