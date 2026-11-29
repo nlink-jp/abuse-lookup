@@ -161,7 +161,7 @@ func TestGetReportsRequiresAnAddress(t *testing.T) {
 	mc := &mockClient{reports: &abuseipdb.ReportsPage{}}
 	cl := open(t, newEngine(t, mc))
 	for _, args := range []string{`{}`, `{"ip":null}`, `{"page":2}`} {
-		if te := toolErr(t, cl, "get_reports", args); te.Code != mcptool.CodeMissingArgument || te.Details["argument"] != "ip" {
+		if te := toolErr(t, cl, "get_reports", args); te.Code != mcptool.CodeMissingArgument || te.Details["argument"] != "ip" || te.Message != `missing required argument "ip"` {
 			t.Errorf("%s: %+v, want missing_argument naming ip", args, te)
 		}
 	}
@@ -197,13 +197,19 @@ func TestAFailedRequestHasACode(t *testing.T) {
 		if te.Code != c.want {
 			t.Errorf("%v: %+v, want %s", c.err, te, c.want)
 		}
-		if c.want == CodeRateLimited && te.Message != rateLimitedMessage {
-			t.Errorf("rate_limited message = %q", te.Message)
+		// The message is today's: the fixed sentence for the rate limit,
+		// the client's own error for the rest.
+		want := c.err.Error()
+		if c.want == CodeRateLimited {
+			want = rateLimitedMessage
+		}
+		if te.Message != want {
+			t.Errorf("%s message = %q, want %q", c.want, te.Message, want)
 		}
 	}
 	// check_ip stops on the rate limit — the rest of the batch would spend
 	// nothing but fail the same way — and keeps other failures per address.
-	if te := toolErr(t, open(t, newEngine(t, &mockClient{err: abuseipdb.ErrRateLimited})), "check_ip", `{"ips":["1.2.3.4","5.6.7.8"]}`); te.Code != CodeRateLimited {
+	if te := toolErr(t, open(t, newEngine(t, &mockClient{err: abuseipdb.ErrRateLimited})), "check_ip", `{"ips":["1.2.3.4","5.6.7.8"]}`); te.Code != CodeRateLimited || te.Message != rateLimitedMessage {
 		t.Errorf("check_ip rate limit: %+v", te)
 	}
 	text, isErr := call(t, open(t, newEngine(t, &mockClient{err: abuseipdb.ErrNoKey})), "check_ip", `{"ip":"1.2.3.4"}`)
